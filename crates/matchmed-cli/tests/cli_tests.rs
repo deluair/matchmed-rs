@@ -133,6 +133,76 @@ fn cli_estimate_explicit_csv_and_writes_output_json() {
     assert!(file_json.contains("\"hpda_blocking_pairs\": 0"));
     assert!(file_json.contains("\"ttc_pareto_efficient\": true"));
     assert!(file_json.contains("\"rural_hospitals_invariant_holds\": true"));
+    assert!(!file_json.contains("\"dpda_doctor_match\""));
+}
+
+#[test]
+fn cli_estimate_assignments_and_quiet_flags() {
+    let tmp = TempDir::new("estimate_assignments");
+    let csv_path = tmp.file("explicit.csv");
+    let json_path = tmp.file("out/estimate_assign.json");
+    write_explicit_market_csv(&csv_path);
+
+    let out = Command::new(cli_bin())
+        .args([
+            "estimate",
+            "--input",
+            csv_path.to_str().unwrap(),
+            "--output",
+            json_path.to_str().unwrap(),
+            "--assignments",
+            "--quiet",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "estimate --assignments --quiet failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "expected empty stdout with --quiet --output"
+    );
+    let file_json = fs::read_to_string(&json_path).expect("read output json");
+    assert!(file_json.contains("\"dpda_doctor_match\""));
+    assert!(file_json.contains("\"hpda_doctor_match\""));
+    assert!(file_json.contains("\"ttc_doctor_match\""));
+    assert!(file_json.contains("\"dpda_blocking_pairs\": 0"));
+
+    // Empirical quota mode with --assignments also emits couples_doctor_match and hospital_quotas.
+    let emp_csv = tmp.file("quotas.csv");
+    let emp_json = tmp.file("emp_assign.json");
+    write_empirical_quota_csv(&emp_csv);
+    let out_emp = Command::new(cli_bin())
+        .args([
+            "estimate",
+            "--input",
+            emp_csv.to_str().unwrap(),
+            "--output",
+            emp_json.to_str().unwrap(),
+            "--doctors",
+            "40",
+            "--hospitals",
+            "6",
+            "--couples",
+            "2",
+            "--mc-markets",
+            "8",
+            "--threads",
+            "2",
+            "--assignments",
+            "--quiet",
+        ])
+        .output()
+        .unwrap();
+    assert!(out_emp.status.success());
+    assert!(out_emp.stdout.is_empty());
+    let emp_text = fs::read_to_string(&emp_json).expect("read empirical assign json");
+    assert!(emp_text.contains("\"hospital_quotas\""));
+    assert!(emp_text.contains("\"dpda_doctor_match\""));
+    assert!(emp_text.contains("\"couples_doctor_match\""));
 }
 
 #[test]

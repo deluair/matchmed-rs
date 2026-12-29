@@ -265,6 +265,56 @@ fn main() -> Result<()> {
 }
 ```
 
+### Python, R & Stata Wrappers (Zero Extra Crates)
+
+After compiling once with `cargo build --release`, researchers can call `matchmed-cli` directly from Python, R, or Stata with zero FFI/PyO3/Rcpp/SSC build dependencies. Every wrapper auto-discovers `matchmed-cli` via explicit path argument, `MATCHMED_CLI` / `CARGO_TARGET_DIR`, `target/release/matchmed-cli`, or `PATH`, and marshals CSV/JSON automatically.
+
+| Language | Wrapper | Serialization / Parsing | Return Type |
+|---|---|---|---|
+| **Python** | [`wrappers/python/matchmed_py.py`](wrappers/python/matchmed_py.py) | stdlib `csv` + `json` + `numpy` | Dataclasses with `np.ndarray` (`int64` match vectors, `-1` = unmatched; `float64` OLS/timing arrays) |
+| **R** | [`wrappers/r/matchmed.R`](wrappers/r/matchmed.R) | `data.table::fwrite` (base fallback) + `jsonlite`/base-R JSON | S3 `matchmed_result` list with tidy `$summary` & `$assignments` `data.frame`s (`NA_integer_` = unmatched) |
+| **Stata** | [`wrappers/stata/matchmed.ado`](wrappers/stata/matchmed.ado) | `export delimited` + `shell` + pure-Mata JSON parser | Stores all scalars/macros in both `e()` and `r()`, plus optional `generate()` doctor-match variables |
+
+**Python (`numpy` only; run doctests with `python3 wrappers/python/matchmed_py.py --doctest`):**
+
+```python
+from wrappers.python.matchmed_py import solve_market, estimate_csv, run_simulate
+
+res = solve_market(
+    doctor_prefs=[[0, 1, 2], [1, 2, 0], [2, 0, 1]],
+    hospital_prefs=[[1, 2, 0], [2, 0, 1], [0, 1, 2]],
+    hospital_quotas=[1, 1, 1],
+)
+print(res.dpda_doctor_match, res.hpda_doctor_match, res.core_fraction)
+# [0 1 2] [2 0 1] 1.0  (np.int64 arrays; 0 blocking pairs)
+```
+
+**R (`data.table::fwrite`; self-check with `Rscript wrappers/r/matchmed.R`):**
+
+```r
+source("wrappers/r/matchmed.R")
+res <- matchmed_estimate(
+  doctor_prefs    = list(c(0L, 1L, 2L), c(1L, 2L, 0L), c(2L, 0L, 1L)),
+  hospital_prefs  = list(c(1L, 2L, 0L), c(2L, 0L, 1L), c(0L, 1L, 2L)),
+  hospital_quotas = c(1L, 1L, 1L)
+)
+res$summary       # 1-row tidy data.frame of DPDA/HPDA/TTC & stability metrics
+res$assignments   # per-doctor tidy data.frame (dpda_hospital, hpda_hospital, ttc_hospital)
+```
+
+**Stata (zero SSC packages; pure built-in Stata + Mata):**
+
+```stata
+adopath ++ "wrappers/stata"
+
+* Run on an explicit preference CSV or empirical hospital-quota CSV:
+matchmed using "benchmarks/data/parity.csv"
+display e(dpda_doctor_mean_rank) " | core = " r(core_fraction)
+
+* Or run on an in-memory Stata dataset (side, agent_id, quota, prefs) and store assignments:
+matchmed, generate(dpda_h hpda_h ttc_h) replace
+```
+
 ---
 
 ## 5. Numerical Parity & Verification
@@ -306,6 +356,7 @@ The audit trail covering JSON roundtrip precision fixes, NaN-safe convergence ch
 |---|---|
 | `crates/matchmed-core/` | Zero-dependency matching library (`da`, `couples`, `ttc`, `verify`, `simulate`, `linalg`, `rng`, `io`, `market`, `error`) |
 | `crates/matchmed-cli/` | Zero-dependency CLI (`estimate`, `parity`, `bench`, `demo`, `simulate`, `da`, `couples`, `ttc`, `info`) |
+| `wrappers/` | Zero-extra-crate foreign-language wrappers for Python (`python/matchmed_py.py`), R (`r/matchmed.R`), and Stata (`stata/matchmed.ado`) |
 | `benchmarks/` | Live benchmark harness (`generate_data.py`, `bench_python.py`, `bench_r.R`, `bench_stata.do`, `compare_parity.py`) and measured JSON outputs (`results.json`) |
 | `docs/MATH_SPEC.md` | Full mathematical derivations, complexity bounds, and references |
 | `docs/DATA_PROVENANCE.md` | Exact empirical CMS FY 2024 HRRP and TiC/NPPES source documentation |

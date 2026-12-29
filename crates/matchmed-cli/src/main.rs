@@ -41,6 +41,8 @@ struct CliOpts {
     couples: Option<usize>,
     mc_markets: Option<usize>,
     seed: u64,
+    assignments: bool,
+    quiet: bool,
 }
 
 impl Default for CliOpts {
@@ -55,6 +57,8 @@ impl Default for CliOpts {
             couples: None,
             mc_markets: None,
             seed: 2026_1228,
+            assignments: false,
+            quiet: false,
         }
     }
 }
@@ -149,6 +153,24 @@ fn parse_opts(args: &[String]) -> Result<CliOpts, MatchmedError> {
                     column: 0,
                     message: format!("invalid --seed `{s}`: {e}"),
                 })?;
+            }
+            "--assignments" => {
+                if inline_val.is_some() {
+                    return Err(MatchmedError::InvalidParameter {
+                        name: "assignments",
+                        message: "`--assignments` is a flag and takes no value".to_string(),
+                    });
+                }
+                opts.assignments = true;
+            }
+            "--quiet" | "-q" => {
+                if inline_val.is_some() {
+                    return Err(MatchmedError::InvalidParameter {
+                        name: "quiet",
+                        message: "`--quiet` is a flag and takes no value".to_string(),
+                    });
+                }
+                opts.quiet = true;
             }
             other => {
                 return Err(MatchmedError::InvalidParameter {
@@ -412,7 +434,7 @@ fn run_estimation_pipeline(
             let ttc_stab = verify_stability(&market, &ttc_res.matching)?;
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
 
-            let json = JsonValue::Object(vec![
+            let mut fields = vec![
                 (
                     "mode".to_string(),
                     JsonValue::String("explicit_market".to_string()),
@@ -496,7 +518,22 @@ fn run_estimation_pipeline(
                     JsonValue::UInt(ttc_stab.single_blocking_pairs.len() as u64),
                 ),
                 ("elapsed_ms".to_string(), JsonValue::Float(elapsed_ms)),
-            ]);
+            ];
+            if opts.assignments {
+                fields.push((
+                    "dpda_doctor_match".to_string(),
+                    match_vec_to_json(&core.doctor_optimal.matching.doctor_match),
+                ));
+                fields.push((
+                    "hpda_doctor_match".to_string(),
+                    match_vec_to_json(&core.hospital_optimal.matching.doctor_match),
+                ));
+                fields.push((
+                    "ttc_doctor_match".to_string(),
+                    match_vec_to_json(&ttc_res.matching.doctor_match),
+                ));
+            }
+            let json = JsonValue::Object(fields);
             (json, elapsed_ms)
         }
         LoadedCsvMarket::EmpiricalQuotas {
@@ -584,7 +621,7 @@ fn run_estimation_pipeline(
 
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
 
-            let json = JsonValue::Object(vec![
+            let mut fields = vec![
                 (
                     "mode".to_string(),
                     JsonValue::String("empirical_nrmp_residency_match".to_string()),
@@ -731,7 +768,30 @@ fn run_estimation_pipeline(
                     JsonValue::Float(mc_report.wall_clock_ms),
                 ),
                 ("elapsed_ms".to_string(), JsonValue::Float(elapsed_ms)),
-            ]);
+            ];
+            if opts.assignments {
+                fields.push((
+                    "hospital_quotas".to_string(),
+                    JsonValue::Array(quotas.iter().map(|&q| JsonValue::UInt(q as u64)).collect()),
+                ));
+                fields.push((
+                    "dpda_doctor_match".to_string(),
+                    match_vec_to_json(&core.doctor_optimal.matching.doctor_match),
+                ));
+                fields.push((
+                    "hpda_doctor_match".to_string(),
+                    match_vec_to_json(&core.hospital_optimal.matching.doctor_match),
+                ));
+                fields.push((
+                    "ttc_doctor_match".to_string(),
+                    match_vec_to_json(&ttc_res.matching.doctor_match),
+                ));
+                fields.push((
+                    "couples_doctor_match".to_string(),
+                    match_vec_to_json(&rp_res.matching.doctor_match),
+                ));
+            }
+            let json = JsonValue::Object(fields);
             (json, elapsed_ms)
         }
     };
@@ -762,7 +822,9 @@ fn cmd_estimate(args: &[String]) -> Result<(), MatchmedError> {
     let (json_val, _) = run_estimation_pipeline(&input, &opts, 1_000, 20, 500)?;
     let rendered = json_val.to_pretty_string(2);
     write_json_output(opts.output.as_deref(), &rendered)?;
-    println!("{rendered}");
+    if !opts.quiet || opts.output.is_none() {
+        println!("{rendered}");
+    }
     Ok(())
 }
 
@@ -1142,7 +1204,9 @@ fn cmd_parity(args: &[String]) -> Result<(), MatchmedError> {
     let json_val = JsonValue::Object(fields);
     let rendered = json_val.to_pretty_string(2);
     write_json_output(opts.output.as_deref(), &rendered)?;
-    println!("{rendered}");
+    if !opts.quiet || opts.output.is_none() {
+        println!("{rendered}");
+    }
     Ok(())
 }
 
@@ -1205,7 +1269,9 @@ fn cmd_bench(args: &[String]) -> Result<(), MatchmedError> {
 
     let rendered = bench_json.to_pretty_string(2);
     write_json_output(opts.output.as_deref(), &rendered)?;
-    println!("{rendered}");
+    if !opts.quiet || opts.output.is_none() {
+        println!("{rendered}");
+    }
     Ok(())
 }
 
@@ -1384,11 +1450,11 @@ fn print_usage() {
            matchmed-cli <COMMAND> [OPTIONS]\n\
          \n\
          COMMANDS:\n\
-           estimate   --input <csv> [--output <json>] [--threads N] [--doctors N] [--hospitals M] [--couples K] [--mc-markets B]\n\
+           estimate   --input <csv> [--output <json>] [--assignments] [--quiet] [--threads N] [--doctors N] [--hospitals M] [--couples K] [--mc-markets B]\n\
                       Run full matching estimator (DPDA, HPDA, TTC, Roth-Peranson couples, parallel MC) on CSV data\n\
-           parity     --input <csv> [--output <json>] [--threads N]\n\
+           parity     --input <csv> [--output <json>] [--quiet] [--threads N]\n\
                       Run exact parity verification suite (DA, Rothblum LP, TTC, couples, OLS/HC3/CR1) and write JSON\n\
-           bench      --input <csv> [--runs 3] [--threads N] [--output <json>]\n\
+           bench      --input <csv> [--runs 3] [--threads N] [--output <json>] [--quiet]\n\
                       Run cold + warm end-to-end benchmarks and report median/min/max ms + key estimates\n\
            demo       Run self-contained synthetic matching & parallel Monte Carlo demonstration\n\
            info       Print crate capabilities and build metadata as JSON\n\
@@ -1489,7 +1555,9 @@ fn run_cli(args: &[String]) -> Result<(), MatchmedError> {
             let rep = run_monte_carlo(&cfg)?;
             let rendered = rep.to_json();
             write_json_output(opts.output.as_deref(), &rendered)?;
-            println!("{rendered}");
+            if !opts.quiet || opts.output.is_none() {
+                println!("{rendered}");
+            }
             Ok(())
         }
         other => Err(MatchmedError::InvalidParameter {
