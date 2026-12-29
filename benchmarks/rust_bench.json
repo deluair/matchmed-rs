@@ -1,0 +1,39 @@
+{
+  "input_file": "benchmarks/data/scale.csv",
+  "runs": 3,
+  "threads": 18,
+  "cold_ms": 64.531875,
+  "median_ms": 26.35275,
+  "min_ms": 26.295333,
+  "max_ms": 26.808833,
+  "warm_runs_ms": [
+    26.808833,
+    26.295333,
+    26.35275
+  ],
+  "estimates": {
+    "mode": "explicit_market",
+    "input_file": "benchmarks/data/scale.csv",
+    "source_rows": 21000,
+    "num_doctors": 20000,
+    "num_hospitals": 1000,
+    "total_capacity": 20000,
+    "dpda_matched_doctors": 19993,
+    "dpda_doctor_mean_rank": 2.8298904616615816,
+    "dpda_hospital_mean_rank": 86.61831641074376,
+    "dpda_proposals": 56718,
+    "hpda_matched_doctors": 19993,
+    "hpda_doctor_mean_rank": 2.8383434201970688,
+    "hpda_hospital_mean_rank": 86.31506027109488,
+    "hpda_proposals": 152512,
+    "core_fraction": 0.0035,
+    "rural_hospitals_invariant_holds": true,
+    "dpda_blocking_pairs": 0,
+    "hpda_blocking_pairs": 0,
+    "ttc_doctor_mean_rank": 1.8210228707022769,
+    "ttc_rounds": 865,
+    "ttc_pareto_efficient": true,
+    "ttc_justified_envy_pairs": 19071,
+    "elapsed_ms": 26.35275
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "seed": 42,
+  "schema": "side,agent_id,quota,prefs",
+  "sources": {
+    "real_data_dir": "/Volumes/T7/rust-econ-fleet/real_data",
+    "cms_hrrp_real_csv": {
+      "path": "/Volumes/T7/rust-econ-fleet/real_data/cms_hrrp_real.csv",
+      "total_data_rows": 13837,
+      "provider_rows_valid": 13784,
+      "unique_states": 52,
+      "stays_min": 11.0,
+      "stays_median": 80.0,
+      "stays_p95": 338.0,
+      "stays_max": 1631.0,
+      "sha256": "7f5a905abbe8998cf9c36f9f0b4faae4bee729e45cb20dafdfa913c4465ede60"
+    },
+    "cms_nppes_real_csv": {
+      "path": "/Volumes/T7/rust-econ-fleet/real_data/cms_nppes_real.csv",
+      "total_data_rows": 15000,
+      "n_provider_refs_unique": [
+        1
+      ],
+      "negotiated_rate_min": 0.04,
+      "negotiated_rate_median": 591.35,
+      "negotiated_rate_p95": 14911.755499999992,
+      "negotiated_rate_max": 74845.31,
+      "sha256": "16d865a0f809d93384fa31a4b37f00d2f700160979eac78ff4cb24b37de049a0",
+      "note": "n_provider_refs is constant 1 across all rows in this TiC slice; hospital slot capacity dispersion uses cms_hrrp_real.csv tot_epsd_stay_cnt."
+    }
+  },
+  "datasets": {
+    "parity": {
+      "path": "/Volumes/T7/rust-econ-fleet/repos/matchmed-rs/benchmarks/data/parity.csv",
+      "bytes": 88667,
+      "sha256": "c7b51d9830aaf98231772646d9fef33db633f67ac45e43334ca799e2c98371f7",
+      "num_doctors": 500,
+      "num_hospitals": 50,
+      "total_slots": 500,
+      "quota_min": 8,
+      "quota_median": 9.5,
+      "quota_max": 17,
+      "doctor_list_len": 25,
+      "alpha_doc": 0.2,
+      "alpha_hosp": 0.2,
+      "hospital_rank_drop_frac": 0.0,
+      "total_doctor_edges": 12500,
+      "total_hospital_edges": 12500,
+      "applicants_per_hospital_min": 198,
+      "applicants_per_hospital_median": 236.5,
+      "applicants_per_hospital_max": 384
+    },
+    "scale": {
+      "path": "/Volumes/T7/rust-econ-fleet/repos/matchmed-rs/benchmarks/data/scale.csv",
+      "bytes": 3963205,
+      "sha256": "35b631092911fa460d63bf6e41f20d3a7527cf1db0c44a33e4c45fe5edfcfd1a",
+      "num_doctors": 20000,
+      "num_hospitals": 1000,
+      "total_slots": 20000,
+      "quota_min": 14,
+      "quota_median": 18.0,
+      "quota_max": 72,
+      "doctor_list_len": 20,
+      "alpha_doc": 0.2,
+      "alpha_hosp": 0.2,
+      "hospital_rank_drop_frac": 0.0,
+      "total_doctor_edges": 400000,
+      "total_hospital_edges": 400000,
+      "applicants_per_hospital_min": 159,
+      "applicants_per_hospital_median": 313.0,
+      "applicants_per_hospital_max": 2531
+    }
+  }
+}
