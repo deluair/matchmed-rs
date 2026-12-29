@@ -2,28 +2,28 @@
   "engine": "python_numpy",
   "python_version": "3.12.14",
   "numpy_version": "2.6.0",
-  "peak_rss_mb": 219.484375,
+  "peak_rss_mb": 219.46875,
   "parity": {
     "input_file": "/Volumes/T7/rust-econ-fleet/repos/matchmed-rs/benchmarks/data/parity.csv",
     "runs": 3,
-    "cold_ms": 4.26604098174721,
-    "median_ms": 3.946291981264949,
-    "min_ms": 3.937707981094718,
-    "max_ms": 4.203915945254266,
+    "cold_ms": 4.343291977420449,
+    "median_ms": 3.9726250106468797,
+    "min_ms": 3.958541085012257,
+    "max_ms": 4.193958011455834,
     "warm_runs_ms": [
-      3.937707981094718,
-      4.203915945254266,
-      3.946291981264949
+      3.958541085012257,
+      4.193958011455834,
+      3.9726250106468797
     ],
     "last_breakdown_ms": {
-      "parse_ms": 2.312749973498285,
-      "dpda_ms": 0.24833402130752802,
-      "hpda_ms": 0.44091593008488417,
-      "da_verify_ms": 0.2908750902861357,
-      "ttc_ms": 0.42208400554955006,
-      "ttc_pe_ms": 0.14483300037682056,
-      "ttc_verify_ms": 0.08649996016174555,
-      "total_ms": 3.946291981264949
+      "parse_ms": 2.31841707136482,
+      "dpda_ms": 0.25054102297872305,
+      "hpda_ms": 0.44604192953556776,
+      "da_verify_ms": 0.30025001615285873,
+      "ttc_ms": 0.42566703632473946,
+      "ttc_pe_ms": 0.14362495858222246,
+      "ttc_verify_ms": 0.08808297570794821,
+      "total_ms": 3.9726250106468797
     },
     "estimates": {
       "mode": "explicit_market",
@@ -48,7 +48,7 @@
       "ttc_rounds": 89,
       "ttc_pareto_efficient": true,
       "ttc_justified_envy_pairs": 317,
-      "elapsed_ms": 3.946291981264949,
+      "elapsed_ms": 3.9726250106468797,
       "dpda_doctor_match": [
         0,
         27,
@@ -1560,24 +1560,24 @@
   "scale": {
     "input_file": "/Volumes/T7/rust-econ-fleet/repos/matchmed-rs/benchmarks/data/scale.csv",
     "runs": 3,
-    "cold_ms": 199.69695806503296,
-    "median_ms": 205.02170897088945,
-    "min_ms": 192.38775002304465,
-    "max_ms": 205.58045792859048,
+    "cold_ms": 199.32854094076902,
+    "median_ms": 188.8118750648573,
+    "min_ms": 186.45762489177287,
+    "max_ms": 192.25954194553196,
     "warm_runs_ms": [
-      192.38775002304465,
-      205.58045792859048,
-      205.02170897088945
+      192.25954194553196,
+      186.45762489177287,
+      188.8118750648573
     ],
     "last_breakdown_ms": {
-      "parse_ms": 96.96629189420491,
-      "dpda_ms": 25.370542076416314,
-      "hpda_ms": 31.468415982089937,
-      "da_verify_ms": 15.912791946902871,
-      "ttc_ms": 22.743625100702047,
-      "ttc_pe_ms": 7.97020795289427,
-      "ttc_verify_ms": 4.589834017679095,
-      "total_ms": 205.02170897088945
+      "parse_ms": 86.94354200270027,
+      "dpda_ms": 20.612250082194805,
+      "hpda_ms": 31.58737497869879,
+      "da_verify_ms": 15.534500009380281,
+      "ttc_ms": 21.29708300344646,
+      "ttc_pe_ms": 7.993707899004221,
+      "ttc_verify_ms": 4.843417089432478,
+      "total_ms": 188.8118750648573
     },
     "estimates": {
       "mode": "explicit_market",
@@ -1602,7 +1602,7 @@
       "ttc_rounds": 865,
       "ttc_pareto_efficient": true,
       "ttc_justified_envy_pairs": 19071,
-      "elapsed_ms": 205.02170897088945
+      "elapsed_ms": 188.8118750648573
     }
   },
   "kidney_ttc_fixture": {

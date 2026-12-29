@@ -57,7 +57,7 @@ pub use linalg::{
     simplex_maximize, solve_linear_system, student_t_cdf, student_t_critical, student_t_inv_cdf,
     student_t_two_sided_pvalue, wilson_score_ci, BfgsResult, ClusterOlsResult, CsrMatrix,
     DenseMatrix, KahanAccumulator, LuFactorization, OlsResult, QrFactorization, Rk45Result,
-    SimplexResult, SymmetricEigen, WelfordStats, Z_975,
+    SimplexResult, SymmetricEigen, WelfordStats, DENSE_BLOCK_THRESHOLD, Z_975,
 };
 pub use market::{
     CoupleId, CouplePrefPair, CoupleSpec, CouplesMarket, DoctorId, HospitalId, Market, Matching,

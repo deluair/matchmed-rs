@@ -4,6 +4,7 @@
 //! - `estimate --input <csv> [--output <json>] [--threads N]`
 //! - `parity   --input <csv> [--output <json>]`
 //! - `bench    --input <csv> [--runs 3] [--threads N] [--output <json>]`
+//! - `scaling  [--mc-markets 2000] [--runs 3] [--thread-counts 1,2,4,8] [--output <json>]`
 //! - `demo`
 //! - `info`, `da`, `couples`, `ttc`, `simulate`
 
@@ -35,6 +36,7 @@ struct CliOpts {
     input: Option<PathBuf>,
     output: Option<PathBuf>,
     threads: usize,
+    thread_counts: Option<Vec<usize>>,
     runs: usize,
     doctors: Option<usize>,
     hospitals: Option<usize>,
@@ -51,6 +53,7 @@ impl Default for CliOpts {
             input: None,
             output: None,
             threads: 0,
+            thread_counts: None,
             runs: 3,
             doctors: None,
             hospitals: None,
@@ -96,6 +99,34 @@ fn parse_opts(args: &[String]) -> Result<CliOpts, MatchmedError> {
                     column: 0,
                     message: format!("invalid --threads `{s}`: {e}"),
                 })?;
+            }
+            "--thread-counts" => {
+                let s = take_val("thread_counts")?;
+                let mut counts = Vec::new();
+                for tok in s.split(',').filter(|t| !t.trim().is_empty()) {
+                    let t = tok
+                        .trim()
+                        .parse::<usize>()
+                        .map_err(|e| MatchmedError::ParseError {
+                            line: 0,
+                            column: 0,
+                            message: format!("invalid --thread-counts entry `{tok}`: {e}"),
+                        })?;
+                    if t == 0 {
+                        return Err(MatchmedError::InvalidParameter {
+                            name: "thread_counts",
+                            message: "every thread count must be >= 1".to_string(),
+                        });
+                    }
+                    counts.push(t);
+                }
+                if counts.is_empty() {
+                    return Err(MatchmedError::InvalidParameter {
+                        name: "thread_counts",
+                        message: "--thread-counts must list at least one thread count".to_string(),
+                    });
+                }
+                opts.thread_counts = Some(counts);
             }
             "--runs" | "-r" => {
                 let s = take_val("runs")?;
@@ -233,6 +264,265 @@ fn parse_id_list(raw: &str, line: usize) -> Result<Vec<usize>, MatchmedError> {
     Ok(out)
 }
 
+fn parse_ascii_usize(bytes: &[u8], line: usize, label: &str) -> Result<usize, MatchmedError> {
+    let mut s = 0usize;
+    let mut e = bytes.len();
+    while s < e && bytes[s].is_ascii_whitespace() {
+        s += 1;
+    }
+    while e > s && bytes[e - 1].is_ascii_whitespace() {
+        e -= 1;
+    }
+    if s == e {
+        return Err(MatchmedError::ParseError {
+            line,
+            column: 0,
+            message: format!("empty integer field `{label}`"),
+        });
+    }
+    if bytes[s] == b'-' {
+        return Err(MatchmedError::ParseError {
+            line,
+            column: 0,
+            message: format!("negative {label} {}", String::from_utf8_lossy(&bytes[s..e])),
+        });
+    }
+    let mut val: usize = 0;
+    for &b in &bytes[s..e] {
+        if !b.is_ascii_digit() {
+            return Err(MatchmedError::ParseError {
+                line,
+                column: 0,
+                message: format!(
+                    "invalid integer `{}` in `{label}`",
+                    String::from_utf8_lossy(&bytes[s..e])
+                ),
+            });
+        }
+        val = val
+            .checked_mul(10)
+            .and_then(|v| v.checked_add((b - b'0') as usize))
+            .ok_or_else(|| MatchmedError::ParseError {
+                line,
+                column: 0,
+                message: format!("integer overflow in `{label}`"),
+            })?;
+    }
+    Ok(val)
+}
+
+fn parse_id_list_bytes(raw: &[u8], line: usize) -> Result<Vec<usize>, MatchmedError> {
+    let mut out = Vec::new();
+    let len = raw.len();
+    let mut i = 0usize;
+    while i < len {
+        while i < len
+            && (raw[i] == b';'
+                || raw[i] == b'|'
+                || raw[i] == b' '
+                || raw[i] == b'\t'
+                || raw[i] == b'\r')
+        {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let start = i;
+        let mut val: usize = 0;
+        while i < len
+            && raw[i] != b';'
+            && raw[i] != b'|'
+            && raw[i] != b' '
+            && raw[i] != b'\t'
+            && raw[i] != b'\r'
+        {
+            let b = raw[i];
+            if !b.is_ascii_digit() {
+                let mut end = i;
+                while end < len
+                    && raw[end] != b';'
+                    && raw[end] != b'|'
+                    && raw[end] != b' '
+                    && raw[end] != b'\t'
+                {
+                    end += 1;
+                }
+                return Err(MatchmedError::ParseError {
+                    line,
+                    column: 0,
+                    message: format!(
+                        "invalid integer id `{}` in preference list",
+                        String::from_utf8_lossy(&raw[start..end])
+                    ),
+                });
+            }
+            val = val
+                .checked_mul(10)
+                .and_then(|v| v.checked_add((b - b'0') as usize))
+                .ok_or_else(|| MatchmedError::ParseError {
+                    line,
+                    column: 0,
+                    message: "integer overflow in preference list".to_string(),
+                })?;
+            i += 1;
+        }
+        out.push(val);
+    }
+    Ok(out)
+}
+
+/// Fast zero-copy byte-level loader for unquoted explicit market CSVs (`side,agent_id,quota,prefs`).
+/// Returns `Ok(None)` if the file uses quoting or does not have explicit market headers.
+fn try_load_explicit_market_fast(path: &Path) -> Result<Option<LoadedCsvMarket>, MatchmedError> {
+    let raw = fs::read(path)?;
+    if raw.is_empty() || raw.contains(&b'"') {
+        return Ok(None);
+    }
+
+    let mut lines = raw.split(|&b| b == b'\n');
+    let Some(header_raw) = lines.next() else {
+        return Ok(None);
+    };
+    let header_line = header_raw.strip_suffix(b"\r").unwrap_or(header_raw);
+    let mut side_col: Option<usize> = None;
+    let mut id_col: Option<usize> = None;
+    let mut quota_col: Option<usize> = None;
+    let mut prefs_col: Option<usize> = None;
+    for (idx, col) in header_line.split(|&b| b == b',').enumerate() {
+        let trimmed = trim_ascii(col);
+        match trimmed {
+            b"side" => side_col = Some(idx),
+            b"agent_id" => id_col = Some(idx),
+            b"quota" => quota_col = Some(idx),
+            b"prefs" => prefs_col = Some(idx),
+            _ => {}
+        }
+    }
+    let (Some(side_c), Some(id_c), Some(prefs_c)) = (side_col, id_col, prefs_col) else {
+        return Ok(None);
+    };
+    let max_needed = side_c.max(id_c).max(prefs_c).max(quota_col.unwrap_or(0));
+
+    let mut doc_entries: Vec<(DoctorId, Vec<HospitalId>)> = Vec::new();
+    let mut hosp_entries: Vec<(HospitalId, usize, Vec<DoctorId>)> = Vec::new();
+    let mut row_count = 0usize;
+
+    for (line_idx, raw_line) in lines.enumerate() {
+        let line_no = line_idx + 2;
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        row_count += 1;
+
+        let mut side_bytes: &[u8] = b"";
+        let mut id_bytes: &[u8] = b"";
+        let mut quota_bytes: &[u8] = b"";
+        let mut prefs_bytes: &[u8] = b"";
+        for (col_idx, field) in line.split(|&b| b == b',').enumerate() {
+            if col_idx == side_c {
+                side_bytes = trim_ascii(field);
+            }
+            if col_idx == id_c {
+                id_bytes = field;
+            }
+            if Some(col_idx) == quota_col {
+                quota_bytes = field;
+            }
+            if col_idx == prefs_c {
+                prefs_bytes = field;
+            }
+            if col_idx > max_needed {
+                break;
+            }
+        }
+
+        let uid = parse_ascii_usize(id_bytes, line_no, "agent_id")?;
+        let prefs = parse_id_list_bytes(prefs_bytes, line_no)?;
+        if side_bytes.eq_ignore_ascii_case(b"doctor")
+            || side_bytes.eq_ignore_ascii_case(b"d")
+            || side_bytes.eq_ignore_ascii_case(b"applicant")
+            || side_bytes.eq_ignore_ascii_case(b"student")
+        {
+            doc_entries.push((uid, prefs));
+        } else if side_bytes.eq_ignore_ascii_case(b"hospital")
+            || side_bytes.eq_ignore_ascii_case(b"h")
+            || side_bytes.eq_ignore_ascii_case(b"program")
+            || side_bytes.eq_ignore_ascii_case(b"school")
+        {
+            let q = if quota_col.is_some() {
+                parse_ascii_usize(quota_bytes, line_no, "quota")?
+            } else {
+                1
+            };
+            hosp_entries.push((uid, q, prefs));
+        } else {
+            return Err(MatchmedError::ParseError {
+                line: line_no,
+                column: 1,
+                message: format!(
+                    "unknown side `{}` (expected `doctor` or `hospital`)",
+                    String::from_utf8_lossy(side_bytes)
+                ),
+            });
+        }
+    }
+
+    let n = doc_entries.iter().map(|&(id, _)| id + 1).max().unwrap_or(0);
+    let m = hosp_entries
+        .iter()
+        .map(|&(id, _, _)| id + 1)
+        .max()
+        .unwrap_or(0);
+    let mut doc_seen = vec![false; n];
+    let mut doctor_prefs = vec![Vec::new(); n];
+    for (id, prefs) in doc_entries {
+        if doc_seen[id] {
+            return Err(MatchmedError::ParseError {
+                line: 0,
+                column: 0,
+                message: format!("duplicate explicit market row for doctor {id}"),
+            });
+        }
+        doc_seen[id] = true;
+        doctor_prefs[id] = prefs;
+    }
+    let mut hosp_seen = vec![false; m];
+    let mut hospital_quotas = vec![0usize; m];
+    let mut hospital_prefs = vec![Vec::new(); m];
+    for (id, q, prefs) in hosp_entries {
+        if hosp_seen[id] {
+            return Err(MatchmedError::ParseError {
+                line: 0,
+                column: 0,
+                message: format!("duplicate explicit market row for hospital {id}"),
+            });
+        }
+        hosp_seen[id] = true;
+        hospital_quotas[id] = q;
+        hospital_prefs[id] = prefs;
+    }
+    let market = Market::new(hospital_quotas, doctor_prefs, hospital_prefs)?;
+    Ok(Some(LoadedCsvMarket::ExplicitMarket {
+        market: Box::new(market),
+        row_count,
+    }))
+}
+
+#[inline]
+fn trim_ascii(bytes: &[u8]) -> &[u8] {
+    let mut s = 0usize;
+    let mut e = bytes.len();
+    while s < e && bytes[s].is_ascii_whitespace() {
+        s += 1;
+    }
+    while e > s && bytes[e - 1].is_ascii_whitespace() {
+        e -= 1;
+    }
+    &bytes[s..e]
+}
+
 /// Inspect CSV headers and load either an explicit preference-list market CSV
 /// (`side,agent_id,quota,prefs`) or an empirical hospital capacity CSV (`cms_hrrp_real.csv`,
 /// `cms_nppes_real.csv`, or `hospital_id,quota,...`).
@@ -242,6 +532,9 @@ fn load_csv_market(
     default_max_hospitals: usize,
     default_doctors_per_hospital: usize,
 ) -> Result<LoadedCsvMarket, MatchmedError> {
+    if let Some(fast) = try_load_explicit_market_fast(path)? {
+        return Ok(fast);
+    }
     let table = CsvTable::from_file(path)?;
     let has_explicit = table.column_index("side").is_some()
         && table.column_index("agent_id").is_some()
@@ -1275,6 +1568,218 @@ fn cmd_bench(args: &[String]) -> Result<(), MatchmedError> {
     Ok(())
 }
 
+/// Multi-threaded Monte Carlo scaling benchmark across 1, 2, 4, 8 threads (configurable via
+/// `--thread-counts`) recording single-thread vs multi-thread speedup and bit-for-bit parity.
+fn cmd_scaling(args: &[String]) -> Result<(), MatchmedError> {
+    let opts = parse_opts(args)?;
+    let thread_counts = opts
+        .thread_counts
+        .clone()
+        .unwrap_or_else(|| vec![1, 2, 4, 8]);
+    let num_doctors = opts.doctors.unwrap_or(200).max(2);
+    let num_hospitals = opts.hospitals.unwrap_or(40).max(1);
+    let num_markets = opts.mc_markets.unwrap_or(2_000).max(1);
+    let runs = opts.runs;
+
+    let base_market_cfg = MarketGeneratorConfig {
+        num_doctors,
+        num_hospitals,
+        total_slots: num_doctors,
+        num_couples: 0,
+        doctor_list_len: 15usize.min(num_hospitals),
+        hospital_list_len: 50usize.min(num_doctors),
+        couple_list_len: 25,
+        doctor_common_weight: 0.5,
+        hospital_common_weight: 0.5,
+        colocation_bonus: 1.5,
+        num_regions: 10,
+        custom_quotas: None,
+        hospital_quality: None,
+        hospital_regions: None,
+    };
+
+    let available_cores = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1);
+
+    type ScalingSig = [u64; 5];
+    struct ScalingRunOutcome {
+        median_ms: f64,
+        min_ms: f64,
+        max_ms: f64,
+        times: Vec<f64>,
+        sig: ScalingSig,
+    }
+
+    // Ensure 1-thread baseline is always measured first for accurate speedup calculation.
+    let mut baseline_ms: Option<f64> = None;
+    let mut baseline_sig: Option<ScalingSig> = None;
+
+    let run_for_threads = |t: usize| -> Result<ScalingRunOutcome, MatchmedError> {
+        let cfg = MonteCarloConfig {
+            market_config: base_market_cfg.clone(),
+            num_markets,
+            base_seed: opts.seed,
+            num_threads: t,
+            evaluate_truncation: true,
+            truncation_side: TruncationSide::DoctorUnderHpda,
+            truncation_retain_fraction: 0.75,
+            truncation_sample_agents: 5,
+            run_ttc_comparison: true,
+        };
+        let mut times = Vec::with_capacity(runs);
+        let mut sig: ScalingSig = [0u64; 5];
+        for _ in 0..runs {
+            let rep = run_monte_carlo(&cfg)?;
+            times.push(rep.wall_clock_ms);
+            sig = [
+                rep.dpda_doctor_rank.mean.to_bits(),
+                rep.hpda_doctor_rank.mean.to_bits(),
+                rep.core_fraction.mean.to_bits(),
+                rep.ttc_doctor_rank.map_or(0, |m| m.mean.to_bits()),
+                rep.dpda_vs_hpda_doctor_test.t_stat.to_bits(),
+            ];
+        }
+        let mut sorted = times.clone();
+        sorted.sort_unstable_by(f64::total_cmp);
+        let median_ms = quantile_type7(&sorted, 0.50)?;
+        let min_ms = sorted.first().copied().unwrap_or(median_ms);
+        let max_ms = sorted.last().copied().unwrap_or(median_ms);
+        Ok(ScalingRunOutcome {
+            median_ms,
+            min_ms,
+            max_ms,
+            times,
+            sig,
+        })
+    };
+
+    if !thread_counts.contains(&1) {
+        let base_out = run_for_threads(1)?;
+        baseline_ms = Some(base_out.median_ms);
+        baseline_sig = Some(base_out.sig);
+    }
+
+    let mut rows = Vec::with_capacity(thread_counts.len());
+    let mut best_threads = 1usize;
+    let mut best_median_ms = f64::INFINITY;
+    let mut all_bit_exact = true;
+
+    for &t in &thread_counts {
+        let ScalingRunOutcome {
+            median_ms,
+            min_ms,
+            max_ms,
+            times,
+            sig,
+        } = run_for_threads(t)?;
+        if t == 1 && baseline_ms.is_none() {
+            baseline_ms = Some(median_ms);
+            baseline_sig = Some(sig);
+        }
+        let ref_ms = baseline_ms.unwrap_or(median_ms);
+        let speedup = if median_ms > 0.0 {
+            ref_ms / median_ms
+        } else {
+            f64::NAN
+        };
+        let efficiency = speedup / (t as f64);
+        let markets_per_sec = if median_ms > 0.0 {
+            (num_markets as f64) / (median_ms / 1_000.0)
+        } else {
+            f64::NAN
+        };
+        let bit_exact = baseline_sig.is_none_or(|b| b == sig);
+        if !bit_exact {
+            all_bit_exact = false;
+        }
+        if median_ms < best_median_ms {
+            best_median_ms = median_ms;
+            best_threads = t;
+        }
+        rows.push(JsonValue::Object(vec![
+            ("threads".to_string(), JsonValue::UInt(t as u64)),
+            ("median_ms".to_string(), JsonValue::Float(median_ms)),
+            ("min_ms".to_string(), JsonValue::Float(min_ms)),
+            ("max_ms".to_string(), JsonValue::Float(max_ms)),
+            ("speedup_vs_1t".to_string(), JsonValue::Float(speedup)),
+            (
+                "parallel_efficiency".to_string(),
+                JsonValue::Float(efficiency),
+            ),
+            (
+                "markets_per_sec".to_string(),
+                JsonValue::Float(markets_per_sec),
+            ),
+            ("bit_exact_vs_1t".to_string(), JsonValue::Bool(bit_exact)),
+            (
+                "runs_ms".to_string(),
+                JsonValue::Array(times.into_iter().map(JsonValue::Float).collect()),
+            ),
+        ]));
+    }
+
+    let t1_ms = baseline_ms.unwrap_or(best_median_ms);
+    let max_speedup = if best_median_ms > 0.0 {
+        t1_ms / best_median_ms
+    } else {
+        f64::NAN
+    };
+
+    let payload = JsonValue::Object(vec![
+        (
+            "benchmark".to_string(),
+            JsonValue::String("monte_carlo_thread_scaling".to_string()),
+        ),
+        (
+            "available_cores".to_string(),
+            JsonValue::UInt(available_cores as u64),
+        ),
+        (
+            "num_markets".to_string(),
+            JsonValue::UInt(num_markets as u64),
+        ),
+        (
+            "num_doctors".to_string(),
+            JsonValue::UInt(num_doctors as u64),
+        ),
+        (
+            "num_hospitals".to_string(),
+            JsonValue::UInt(num_hospitals as u64),
+        ),
+        ("runs_per_point".to_string(), JsonValue::UInt(runs as u64)),
+        ("seed".to_string(), JsonValue::UInt(opts.seed)),
+        (
+            "single_thread_median_ms".to_string(),
+            JsonValue::Float(t1_ms),
+        ),
+        (
+            "best_threads".to_string(),
+            JsonValue::UInt(best_threads as u64),
+        ),
+        (
+            "best_median_ms".to_string(),
+            JsonValue::Float(best_median_ms),
+        ),
+        (
+            "max_speedup_vs_1t".to_string(),
+            JsonValue::Float(max_speedup),
+        ),
+        (
+            "all_thread_counts_bit_exact".to_string(),
+            JsonValue::Bool(all_bit_exact),
+        ),
+        ("scaling".to_string(), JsonValue::Array(rows)),
+    ]);
+
+    let rendered = payload.to_pretty_string(2);
+    write_json_output(opts.output.as_deref(), &rendered)?;
+    if !opts.quiet || opts.output.is_none() {
+        println!("{rendered}");
+    }
+    Ok(())
+}
+
 fn cmd_demo() -> Result<(), MatchmedError> {
     let t0 = Instant::now();
     let mut rng = Xoshiro256PlusPlus::seed_from_u64(2026_1228);
@@ -1456,6 +1961,8 @@ fn print_usage() {
                       Run exact parity verification suite (DA, Rothblum LP, TTC, couples, OLS/HC3/CR1) and write JSON\n\
            bench      --input <csv> [--runs 3] [--threads N] [--output <json>] [--quiet]\n\
                       Run cold + warm end-to-end benchmarks and report median/min/max ms + key estimates\n\
+           scaling    [--mc-markets 2000] [--runs 3] [--thread-counts 1,2,4,8] [--doctors 200] [--hospitals 40] [--output <json>] [--quiet]\n\
+                      Run multi-threaded Monte Carlo scaling benchmark (1, 2, 4, 8 threads) with bit-exact parity check\n\
            demo       Run self-contained synthetic matching & parallel Monte Carlo demonstration\n\
            info       Print crate capabilities and build metadata as JSON\n\
            da         Run Gale-Shapley Deferred Acceptance (doctor- or hospital-proposing)\n\
@@ -1505,6 +2012,7 @@ fn run_cli(args: &[String]) -> Result<(), MatchmedError> {
         "estimate" => cmd_estimate(rest),
         "parity" => cmd_parity(rest),
         "bench" => cmd_bench(rest),
+        "scaling" => cmd_scaling(rest),
         "demo" => cmd_demo(),
         "da" => {
             let side = rest.first().map(String::as_str).unwrap_or("doctor");

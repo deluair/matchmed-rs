@@ -73,6 +73,7 @@ fn cli_help_version_and_info_succeed() {
     assert!(help_out.contains("estimate"));
     assert!(help_out.contains("parity"));
     assert!(help_out.contains("bench"));
+    assert!(help_out.contains("scaling"));
     assert!(help_out.contains("demo"));
 
     let ver = Command::new(cli_bin()).arg("--version").output().unwrap();
@@ -339,6 +340,45 @@ fn cli_bench_runs_cold_and_warm_iterations() {
 }
 
 #[test]
+fn cli_scaling_benchmark_measures_multithread_speedup_and_bit_exact_parity() {
+    let tmp = TempDir::new("scaling");
+    let json_path = tmp.file("scaling.json");
+
+    let out = Command::new(cli_bin())
+        .args([
+            "scaling",
+            "--mc-markets",
+            "32",
+            "--runs",
+            "2",
+            "--doctors",
+            "60",
+            "--hospitals",
+            "12",
+            "--thread-counts",
+            "1,2,4",
+            "--output",
+            json_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "scaling failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let file_json = fs::read_to_string(&json_path).expect("read scaling json");
+    assert!(file_json.contains("\"benchmark\": \"monte_carlo_thread_scaling\""));
+    assert!(file_json.contains("\"single_thread_median_ms\":"));
+    assert!(file_json.contains("\"max_speedup_vs_1t\":"));
+    assert!(file_json.contains("\"all_thread_counts_bit_exact\": true"));
+    assert!(file_json.contains("\"threads\": 1"));
+    assert!(file_json.contains("\"threads\": 2"));
+    assert!(file_json.contains("\"threads\": 4"));
+}
+
+#[test]
 fn cli_auxiliary_subcommands_succeed() {
     for args in [
         &["da", "doctor"][..],
@@ -376,6 +416,7 @@ fn cli_invalid_arguments_and_missing_inputs_return_nonzero_exit() {
         ],
         &["estimate", "--threads", "not_a_number"],
         &["bench", "--runs", "0"],
+        &["scaling", "--thread-counts", "0"],
         &["simulate", "--seed", "bad_seed"],
     ];
 

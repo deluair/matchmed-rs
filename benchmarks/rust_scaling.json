@@ -1,0 +1,76 @@
+{
+  "benchmark": "monte_carlo_thread_scaling",
+  "available_cores": 18,
+  "num_markets": 2000,
+  "num_doctors": 200,
+  "num_hospitals": 40,
+  "runs_per_point": 3,
+  "seed": 20261228,
+  "single_thread_median_ms": 351.600791,
+  "best_threads": 8,
+  "best_median_ms": 55.531499999999994,
+  "max_speedup_vs_1t": 6.3315558016621205,
+  "all_thread_counts_bit_exact": true,
+  "scaling": [
+    {
+      "threads": 1,
+      "median_ms": 351.600791,
+      "min_ms": 351.401166,
+      "max_ms": 360.581292,
+      "speedup_vs_1t": 1,
+      "parallel_efficiency": 1,
+      "markets_per_sec": 5688.269341805889,
+      "bit_exact_vs_1t": true,
+      "runs_ms": [
+        351.401166,
+        351.600791,
+        360.581292
+      ]
+    },
+    {
+      "threads": 2,
+      "median_ms": 186.882709,
+      "min_ms": 186.1335,
+      "max_ms": 186.91150000000002,
+      "speedup_vs_1t": 1.8813981929168204,
+      "parallel_efficiency": 0.9406990964584102,
+      "markets_per_sec": 10701.899660497751,
+      "bit_exact_vs_1t": true,
+      "runs_ms": [
+        186.91150000000002,
+        186.1335,
+        186.882709
+      ]
+    },
+    {
+      "threads": 4,
+      "median_ms": 97.436416,
+      "min_ms": 97.0085,
+      "max_ms": 97.597958,
+      "speedup_vs_1t": 3.608515229049476,
+      "parallel_efficiency": 0.902128807262369,
+      "markets_per_sec": 20526.20654684179,
+      "bit_exact_vs_1t": true,
+      "runs_ms": [
+        97.0085,
+        97.436416,
+        97.597958
+      ]
+    },
+    {
+      "threads": 8,
+      "median_ms": 55.531499999999994,
+      "min_ms": 54.624125,
+      "max_ms": 56.416542,
+      "speedup_vs_1t": 6.3315558016621205,
+      "parallel_efficiency": 0.7914444752077651,
+      "markets_per_sec": 36015.594752527846,
+      "bit_exact_vs_1t": true,
+      "runs_ms": [
+        54.624125,
+        56.416542,
+        55.531499999999994
+      ]
+    }
+  ]
+}

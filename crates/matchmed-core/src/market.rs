@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::error::{MatchmedError, Result};
 use crate::io::{escape_json_str, format_f64_json};
-use crate::linalg::{quantile_type7, KahanAccumulator};
+use crate::linalg::{quantile_type7_pair_unsorted, quantile_type7_unsorted, KahanAccumulator};
 
 /// Zero-indexed doctor / applicant / student identifier.
 pub type DoctorId = usize;
@@ -67,9 +67,9 @@ impl RankTable {
                 ranks,
             }
         } else {
-            let total: usize = prefs.iter().map(Vec::len).sum();
+            let total_edges: usize = prefs.iter().map(Vec::len).sum();
             let mut offsets = Vec::with_capacity(num_owners + 1);
-            let mut entries = Vec::with_capacity(total);
+            let mut entries = Vec::with_capacity(total_edges);
             offsets.push(0);
             for list in prefs {
                 let start = entries.len();
@@ -888,9 +888,6 @@ impl MatchingSummary {
             }
         }
 
-        doc_ranks.sort_by(f64::total_cmp);
-        hosp_ranks.sort_by(f64::total_cmp);
-
         let matched_doctors = matching.num_matched_doctors();
         let filled_slots = matching.num_filled_slots();
         let unmatched_doctor_rate = if n > 0 {
@@ -907,11 +904,8 @@ impl MatchingSummary {
         let (doctor_mean_rank, doctor_median_rank, doctor_p95_rank) = if doc_ranks.is_empty() {
             (f64::NAN, f64::NAN, f64::NAN)
         } else {
-            (
-                doc_sum.sum() / (doc_ranks.len() as f64),
-                quantile_type7(&doc_ranks, 0.50)?,
-                quantile_type7(&doc_ranks, 0.95)?,
-            )
+            let (p50, p95) = quantile_type7_pair_unsorted(&mut doc_ranks, 0.50, 0.95)?;
+            (doc_sum.sum() / (doc_ranks.len() as f64), p50, p95)
         };
 
         let (hospital_mean_rank, hospital_median_rank) = if hosp_ranks.is_empty() {
@@ -919,7 +913,7 @@ impl MatchingSummary {
         } else {
             (
                 hosp_sum.sum() / (hosp_ranks.len() as f64),
-                quantile_type7(&hosp_ranks, 0.50)?,
+                quantile_type7_unsorted(&mut hosp_ranks, 0.50)?,
             )
         };
 
@@ -1017,9 +1011,6 @@ impl MatchingSummary {
             }
         }
 
-        doc_ranks.sort_by(f64::total_cmp);
-        hosp_ranks.sort_by(f64::total_cmp);
-
         let matched_doctors = matching.num_matched_doctors();
         let filled_slots = matching.num_filled_slots();
         let unmatched_doctor_rate = if n > 0 {
@@ -1036,11 +1027,8 @@ impl MatchingSummary {
         let (doctor_mean_rank, doctor_median_rank, doctor_p95_rank) = if doc_ranks.is_empty() {
             (f64::NAN, f64::NAN, f64::NAN)
         } else {
-            (
-                doc_sum.sum() / (doc_ranks.len() as f64),
-                quantile_type7(&doc_ranks, 0.50)?,
-                quantile_type7(&doc_ranks, 0.95)?,
-            )
+            let (p50, p95) = quantile_type7_pair_unsorted(&mut doc_ranks, 0.50, 0.95)?;
+            (doc_sum.sum() / (doc_ranks.len() as f64), p50, p95)
         };
 
         let (hospital_mean_rank, hospital_median_rank) = if hosp_ranks.is_empty() {
@@ -1048,7 +1036,7 @@ impl MatchingSummary {
         } else {
             (
                 hosp_sum.sum() / (hosp_ranks.len() as f64),
-                quantile_type7(&hosp_ranks, 0.50)?,
+                quantile_type7_unsorted(&mut hosp_ranks, 0.50)?,
             )
         };
 

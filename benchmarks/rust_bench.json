@@ -2,14 +2,14 @@
   "input_file": "benchmarks/data/scale.csv",
   "runs": 3,
   "threads": 18,
-  "cold_ms": 64.531875,
-  "median_ms": 26.35275,
-  "min_ms": 26.295333,
-  "max_ms": 26.808833,
+  "cold_ms": 48.698417,
+  "median_ms": 19.921000000000003,
+  "min_ms": 19.517,
+  "max_ms": 20.741458,
   "warm_runs_ms": [
-    26.808833,
-    26.295333,
-    26.35275
+    20.741458,
+    19.517,
+    19.921000000000003
   ],
   "estimates": {
     "mode": "explicit_market",
@@ -34,6 +34,6 @@
     "ttc_rounds": 865,
     "ttc_pareto_efficient": true,
     "ttc_justified_envy_pairs": 19071,
-    "elapsed_ms": 26.35275
+    "elapsed_ms": 19.921000000000003
   }
 }

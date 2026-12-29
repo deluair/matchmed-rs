@@ -600,35 +600,51 @@ pub fn roth_peranson_match(
     let mut any_cycle_detected = false;
     let mut best_attempt: Option<(Matching, RothPeransonTrace, StabilityReport, bool)> = None;
 
+    // Pre-allocate Phase 2 scratch state, order buffer, and cycle hash table once across all restarts.
+    let mut order: Vec<CoupleId> = vec![0usize; num_couples];
+    let mut state = Phase2State {
+        doctor_match: vec![None; n],
+        cohort_offsets: &cohort_offsets,
+        cohort_len: vec![0usize; m],
+        cohort_buf: vec![(UNACCEPTABLE, 0usize); cohort_total],
+        single_cursor: vec![0usize; num_singles],
+        single_cur_rank: vec![UNACCEPTABLE; num_singles],
+        couple_cursor: vec![0usize; num_couples],
+        couple_cur_rank: vec![UNACCEPTABLE; num_couples],
+        active_couple: vec![false; num_couples],
+        stack: Vec::with_capacity(num_singles.min(64) + num_couples),
+        vacancies: VecDeque::with_capacity(m.min(64)),
+        in_vacancies: vec![0u8; m],
+        state_hash: base_state_hash,
+        trace: RothPeransonTrace::default(),
+    };
+    let mut visited_hashes: HashSet<u64> = HashSet::new();
+
     for restart_idx in 0..=config.max_restarts {
-        let mut order = base_order.clone();
+        order.copy_from_slice(&base_order);
         if restart_idx > 0 {
             let mut rng = Xoshiro256PlusPlus::from_replication(restart_seed, restart_idx as u64);
             rng.shuffle(&mut order);
         }
 
-        let mut state = Phase2State {
-            doctor_match: base.doctor_match.clone(),
-            cohort_offsets: &cohort_offsets,
-            cohort_len: base.cohort_len.clone(),
-            cohort_buf: base.cohort_buf.clone(),
-            single_cursor: base.single_cursor.clone(),
-            single_cur_rank: base.single_cur_rank.clone(),
-            couple_cursor: vec![0usize; num_couples],
-            couple_cur_rank: vec![UNACCEPTABLE; num_couples],
-            active_couple: vec![false; num_couples],
-            stack: Vec::with_capacity(num_singles.min(64) + num_couples),
-            vacancies: VecDeque::new(),
-            in_vacancies: vec![0u8; m],
-            state_hash: base_state_hash,
-            trace: RothPeransonTrace {
-                base_singles_proposals: base.proposals,
-                restarts_used: restart_idx,
-                ..RothPeransonTrace::default()
-            },
+        state.doctor_match.copy_from_slice(&base.doctor_match);
+        state.cohort_len.copy_from_slice(&base.cohort_len);
+        state.cohort_buf.copy_from_slice(&base.cohort_buf);
+        state.single_cursor.copy_from_slice(&base.single_cursor);
+        state.single_cur_rank.copy_from_slice(&base.single_cur_rank);
+        state.couple_cursor.fill(0);
+        state.couple_cur_rank.fill(UNACCEPTABLE);
+        state.active_couple.fill(false);
+        state.stack.clear();
+        state.vacancies.clear();
+        state.in_vacancies.fill(0);
+        state.state_hash = base_state_hash;
+        state.trace = RothPeransonTrace {
+            base_singles_proposals: base.proposals,
+            restarts_used: restart_idx,
+            ..RothPeransonTrace::default()
         };
-
-        let mut visited_hashes: HashSet<u64> = HashSet::new();
+        visited_hashes.clear();
         let mut hit_limit_or_cycle = false;
 
         for (stage_idx, &c_id) in order.iter().enumerate() {

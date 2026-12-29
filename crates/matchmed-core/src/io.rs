@@ -264,84 +264,169 @@ fn read_next_csv_record<R: BufRead>(
     Ok(parsed.pop())
 }
 
-/// Low-level RFC 4180 CSV record splitter.
+/// Low-level RFC 4180 CSV record splitter using byte-slice scanning for unquoted fields.
 fn parse_csv_records(content: &str) -> Result<Vec<Vec<String>>> {
+    let bytes = content.as_bytes();
+    let len = bytes.len();
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
-    let mut field = String::new();
-    let mut in_quotes = false;
     let mut line_num: usize = 1;
+    let mut i: usize = 0;
 
-    let mut chars = content.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    let _ = chars.next();
-                    field.push('"');
-                } else {
-                    in_quotes = false;
+    while i < len {
+        let mut field_is_empty_line_candidate = row.is_empty();
+        if bytes[i] == b'"' {
+            field_is_empty_line_candidate = false;
+            i += 1;
+            let mut field = String::new();
+            let mut closed = false;
+            let mut seg_start = i;
+            while i < len {
+                match bytes[i] {
+                    b'"' => {
+                        if i > seg_start {
+                            field.push_str(&content[seg_start..i]);
+                        }
+                        if i + 1 < len && bytes[i + 1] == b'"' {
+                            field.push('"');
+                            i += 2;
+                            seg_start = i;
+                        } else {
+                            i += 1;
+                            closed = true;
+                            break;
+                        }
+                    }
+                    b'\n' => {
+                        line_num += 1;
+                        i += 1;
+                    }
+                    _ => {
+                        i += 1;
+                    }
                 }
-            } else {
-                if ch == '\n' {
-                    line_num += 1;
+            }
+            if !closed {
+                return Err(MatchmedError::ParseError {
+                    line: line_num,
+                    column: row.len() + 1,
+                    message: "unterminated quoted CSV field at EOF".to_string(),
+                });
+            }
+            row.push(field);
+            if i < len {
+                match bytes[i] {
+                    b',' => {
+                        i += 1;
+                        if i == len {
+                            row.push(String::new());
+                        }
+                    }
+                    b'\r' => {
+                        i += 1;
+                        if i < len && bytes[i] == b'\n' {
+                            i += 1;
+                        }
+                        records.push(std::mem::take(&mut row));
+                        line_num += 1;
+                    }
+                    b'\n' => {
+                        i += 1;
+                        records.push(std::mem::take(&mut row));
+                        line_num += 1;
+                    }
+                    _ => {
+                        // Trailing characters after closing quote: scan to delimiter.
+                        let extra_start = i;
+                        while i < len && bytes[i] != b',' && bytes[i] != b'\r' && bytes[i] != b'\n'
+                        {
+                            if bytes[i] == b'"' {
+                                return Err(MatchmedError::ParseError {
+                                    line: line_num,
+                                    column: row.len(),
+                                    message: "unexpected quote inside unquoted CSV field"
+                                        .to_string(),
+                                });
+                            }
+                            i += 1;
+                        }
+                        if let Some(last) = row.last_mut() {
+                            last.push_str(&content[extra_start..i]);
+                        }
+                        if i < len && bytes[i] == b',' {
+                            i += 1;
+                            if i == len {
+                                row.push(String::new());
+                            }
+                        } else if i < len {
+                            if bytes[i] == b'\r' && i + 1 < len && bytes[i + 1] == b'\n' {
+                                i += 2;
+                            } else {
+                                i += 1;
+                            }
+                            records.push(std::mem::take(&mut row));
+                            line_num += 1;
+                        }
+                    }
                 }
-                field.push(ch);
             }
         } else {
-            match ch {
-                '"' => {
-                    if !field.is_empty() {
+            let start = i;
+            while i < len {
+                match bytes[i] {
+                    b',' | b'\r' | b'\n' => break,
+                    b'"' => {
                         return Err(MatchmedError::ParseError {
                             line: line_num,
                             column: row.len() + 1,
                             message: "unexpected quote inside unquoted CSV field".to_string(),
                         });
                     }
-                    in_quotes = true;
+                    _ => i += 1,
                 }
-                ',' => {
-                    row.push(std::mem::take(&mut field));
-                }
-                '\r' => {
-                    if chars.peek() == Some(&'\n') {
-                        let _ = chars.next();
-                    }
-                    row.push(std::mem::take(&mut field));
-                    if !(row.len() == 1 && row[0].is_empty()) {
-                        records.push(std::mem::take(&mut row));
+            }
+            if i == start && field_is_empty_line_candidate && (i == len || bytes[i] != b',') {
+                // Skip empty line without allocating.
+                if i < len {
+                    if bytes[i] == b'\r' && i + 1 < len && bytes[i + 1] == b'\n' {
+                        i += 2;
                     } else {
-                        row.clear();
+                        i += 1;
                     }
                     line_num += 1;
                 }
-                '\n' => {
-                    row.push(std::mem::take(&mut field));
-                    if !(row.len() == 1 && row[0].is_empty()) {
-                        records.push(std::mem::take(&mut row));
-                    } else {
-                        row.clear();
+                continue;
+            }
+            row.push(content[start..i].to_owned());
+            if i < len {
+                match bytes[i] {
+                    b',' => {
+                        i += 1;
+                        if i == len {
+                            row.push(String::new());
+                        }
                     }
-                    line_num += 1;
+                    b'\r' => {
+                        i += 1;
+                        if i < len && bytes[i] == b'\n' {
+                            i += 1;
+                        }
+                        records.push(std::mem::take(&mut row));
+                        line_num += 1;
+                    }
+                    b'\n' => {
+                        i += 1;
+                        records.push(std::mem::take(&mut row));
+                        line_num += 1;
+                    }
+                    _ => {}
                 }
-                _ => field.push(ch),
             }
         }
     }
 
-    if in_quotes {
-        return Err(MatchmedError::ParseError {
-            line: line_num,
-            column: row.len() + 1,
-            message: "unterminated quoted CSV field at EOF".to_string(),
-        });
-    }
-
-    if !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        if !(row.len() == 1 && row[0].is_empty()) {
-            records.push(row);
-        }
+    if !row.is_empty() && !(row.len() == 1 && row[0].is_empty()) {
+        records.push(row);
     }
 
     Ok(records)

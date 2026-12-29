@@ -1819,3 +1819,221 @@ fn reviewer2_shapley_scarf_ir_and_tiny_scale_permutation_test() {
         pt.permutation_p_value
     );
 }
+
+#[test]
+fn blocked_dense_linalg_over_64x64_ieee754_parity() {
+    use matchmed_core::DENSE_BLOCK_THRESHOLD;
+    assert_eq!(DENSE_BLOCK_THRESHOLD, 64);
+
+    let mut rng = Xoshiro256PlusPlus::seed_from_u64(2026_1229);
+
+    // 1. Blocked/tiled matmul (65x67 * 67x71) vs exact left-to-right reference triple loop.
+    let (m, k_dim, n) = (65usize, 67usize, 71usize);
+    let a_data: Vec<f64> = (0..m * k_dim).map(|_| rng.standard_normal()).collect();
+    let b_data: Vec<f64> = (0..k_dim * n).map(|_| rng.standard_normal()).collect();
+    let a = DenseMatrix::from_row_major(m, k_dim, a_data.clone()).unwrap();
+    let b = DenseMatrix::from_row_major(k_dim, n, b_data.clone()).unwrap();
+    let c_blocked = a.matmul(&b).unwrap();
+    let mut c_into = DenseMatrix::zeros(m, n);
+    a.matmul_into(&b, &mut c_into).unwrap();
+    assert_eq!(c_blocked.as_slice(), c_into.as_slice());
+
+    for i in 0..m {
+        for j in 0..n {
+            let mut acc = 0.0_f64;
+            for kk in 0..k_dim {
+                acc += a_data[i * k_dim + kk] * b_data[kk * n + j];
+            }
+            assert_eq!(
+                c_blocked.get(i, j).unwrap().to_bits(),
+                acc.to_bits(),
+                "blocked matmul must be bit-for-bit identical at ({i}, {j})"
+            );
+        }
+    }
+
+    // 2. Blocked gram_xtx (100x73) vs direct A^T * A.
+    let (gm, gp) = (100usize, 73usize);
+    let g_data: Vec<f64> = (0..gm * gp).map(|_| rng.standard_normal()).collect();
+    let g_mat = DenseMatrix::from_row_major(gm, gp, g_data.clone()).unwrap();
+    let gram = g_mat.gram_xtx();
+    for j in 0..gp {
+        for k in 0..gp {
+            let mut ref_val = 0.0_f64;
+            for i in 0..gm {
+                ref_val += g_data[i * gp + j] * g_data[i * gp + k];
+            }
+            assert_close(gram.get(j, k).unwrap(), ref_val, 1e-11, "blocked_gram_xtx");
+            assert_eq!(
+                gram.get(j, k).unwrap().to_bits(),
+                gram.get(k, j).unwrap().to_bits()
+            );
+        }
+    }
+
+    // 3. Blocked LU (97x97): solve, solve_into, and matrix inverse A * A^{-1} = I.
+    let lu_n = 97usize;
+    let mut lu_data: Vec<f64> = (0..lu_n * lu_n)
+        .map(|_| rng.standard_normal() * 0.2)
+        .collect();
+    for i in 0..lu_n {
+        lu_data[i * lu_n + i] += 10.0;
+    }
+    let lu_mat = DenseMatrix::from_row_major(lu_n, lu_n, lu_data).unwrap();
+    let rhs: Vec<f64> = (0..lu_n).map(|_| rng.standard_normal()).collect();
+    let lu = LuFactorization::decompose(&lu_mat).unwrap();
+    let x_lu = lu.solve(&rhs).unwrap();
+    let x_ge = solve_linear_system(&lu_mat, &rhs).unwrap();
+    for i in 0..lu_n {
+        assert_close(x_lu[i], x_ge[i], 1e-11, "blocked_lu_vs_ge");
+    }
+    let inv = lu_mat.invert().unwrap();
+    let prod = lu_mat.matmul(&inv).unwrap();
+    for i in 0..lu_n {
+        for j in 0..lu_n {
+            let target = if i == j { 1.0 } else { 0.0 };
+            assert_close(prod.get(i, j).unwrap(), target, 1e-11, "blocked_lu_inv");
+        }
+    }
+
+    // 4. Blocked Cholesky (99x99 SPD): L * L^T = A and cholesky_solve matches LU solve.
+    let ch_n = 99usize;
+    let base_data: Vec<f64> = (0..ch_n * ch_n)
+        .map(|_| rng.standard_normal() * 0.15)
+        .collect();
+    let base = DenseMatrix::from_row_major(ch_n, ch_n, base_data).unwrap();
+    let mut spd_data = base.gram_xtx().as_slice().to_vec();
+    for i in 0..ch_n {
+        spd_data[i * ch_n + i] += 5.0;
+    }
+    let spd = DenseMatrix::from_row_major(ch_n, ch_n, spd_data).unwrap();
+    let l_mat = cholesky_decompose(&spd).unwrap();
+    let mut lt = DenseMatrix::zeros(ch_n, ch_n);
+    for i in 0..ch_n {
+        for j in 0..ch_n {
+            if j > i {
+                assert_eq!(l_mat.get(i, j).unwrap(), 0.0);
+            }
+            lt.set(j, i, l_mat.get(i, j).unwrap()).unwrap();
+        }
+    }
+    let llt = l_mat.matmul(&lt).unwrap();
+    for i in 0..ch_n {
+        for j in 0..ch_n {
+            assert_close(
+                llt.get(i, j).unwrap(),
+                spd.get(i, j).unwrap(),
+                1e-11,
+                "blocked_cholesky_llt",
+            );
+        }
+    }
+    let ch_rhs: Vec<f64> = (0..ch_n).map(|_| rng.standard_normal()).collect();
+    let x_chol = cholesky_solve(&l_mat, &ch_rhs).unwrap();
+    let x_lu_spd = solve_linear_system(&spd, &ch_rhs).unwrap();
+    for i in 0..ch_n {
+        assert_close(x_chol[i], x_lu_spd[i], 1e-11, "blocked_cholesky_solve");
+    }
+
+    // 5. Compact WY Blocked Householder QR (97x71): Q R = A, Q^T Q = I, and least squares.
+    let (qm, qn) = (97usize, 71usize);
+    let q_in_data: Vec<f64> = (0..qm * qn).map(|_| rng.standard_normal()).collect();
+    let q_in = DenseMatrix::from_row_major(qm, qn, q_in_data).unwrap();
+    let qr = QrFactorization::decompose(&q_in).unwrap();
+    let qr_prod = qr.q.matmul(&qr.r).unwrap();
+    for i in 0..qm {
+        for j in 0..qn {
+            assert_close(
+                qr_prod.get(i, j).unwrap(),
+                q_in.get(i, j).unwrap(),
+                1e-11,
+                "blocked_qr_recon",
+            );
+            if i > j {
+                assert_close(qr.r.get(i, j).unwrap(), 0.0, 1e-12, "blocked_qr_r_upper");
+            }
+        }
+    }
+    let qtq = qr.q.gram_xtx();
+    for i in 0..qm {
+        for j in 0..qm {
+            let target = if i == j { 1.0 } else { 0.0 };
+            assert_close(qtq.get(i, j).unwrap(), target, 1e-11, "blocked_qr_qtq");
+        }
+    }
+    let q_rhs: Vec<f64> = (0..qm).map(|_| rng.standard_normal()).collect();
+    let beta_qr = qr.solve_least_squares(&q_rhs).unwrap();
+
+    // 6. Blocked thin-QR OLS + HC1/HC3 + CR1 clustered SEs (n = 220, p = 70 > 64).
+    let (on, op) = (220usize, 70usize);
+    let mut ox_data = vec![0.0_f64; on * op];
+    let mut oy = vec![0.0_f64; on];
+    let true_beta: Vec<f64> = (0..op).map(|j| ((j as f64) * 0.05) - 1.5).collect();
+    let clusters: Vec<usize> = (0..on).map(|i| i % 22).collect();
+    for i in 0..on {
+        ox_data[i * op] = 1.0;
+        let mut y_i = true_beta[0];
+        for (j, &bj) in true_beta.iter().enumerate().take(op).skip(1) {
+            let v = rng.standard_normal();
+            ox_data[i * op + j] = v;
+            y_i += bj * v;
+        }
+        oy[i] = y_i + 0.25 * rng.standard_normal();
+    }
+    let ox = DenseMatrix::from_row_major(on, op, ox_data).unwrap();
+    let ols = ols_fit(&ox, &oy).unwrap();
+    let qr_ref = QrFactorization::decompose(&ox).unwrap();
+    let beta_ref = qr_ref.solve_least_squares(&oy).unwrap();
+    for (j, &b_ref) in beta_ref.iter().enumerate().take(op) {
+        assert_close(ols.coefficients[j], b_ref, 1e-11, "blocked_ols_vs_qr_beta");
+        assert!(ols.classical_se[j].is_finite() && ols.classical_se[j] > 0.0);
+        assert!(ols.hc1_se[j].is_finite() && ols.hc1_se[j] > 0.0);
+        assert!(ols.hc3_se[j].is_finite() && ols.hc3_se[j] > 0.0);
+    }
+    let cols = ols_fit_clustered(&ox, &oy, &clusters).unwrap();
+    assert_eq!(cols.num_clusters, 22);
+    for j in 0..op {
+        assert_close(
+            cols.ols.coefficients[j],
+            ols.coefficients[j],
+            1e-14,
+            "blocked_cluster_ols_beta",
+        );
+        assert!(cols.cluster_se[j].is_finite() && cols.cluster_se[j] > 0.0);
+    }
+
+    // Check QR least-squares normal equation orthogonality on (97x71): A^T (A x - b) = 0.
+    let mut resid = vec![0.0_f64; qm];
+    for i in 0..qm {
+        let mut fit = 0.0;
+        for (j, &bj) in beta_qr.iter().enumerate() {
+            fit += q_in.get(i, j).unwrap() * bj;
+        }
+        resid[i] = fit - q_rhs[i];
+    }
+    let at_r = q_in.mat_t_vec(&resid).unwrap();
+    for &v in &at_r {
+        assert_close(v, 0.0, 1e-10, "blocked_qr_normal_eq");
+    }
+
+    // 7. Transposed Jacobi eigensolver on 70x70 symmetric matrix.
+    let jn = 70usize;
+    let jbase_data: Vec<f64> = (0..jn * jn).map(|_| rng.standard_normal() * 0.1).collect();
+    let jbase = DenseMatrix::from_row_major(jn, jn, jbase_data).unwrap();
+    let sym = jbase.gram_xtx();
+    let eig = jacobi_eigen_symmetric(&sym, 1e-12, 200).unwrap();
+    let mut trace_sym = 0.0;
+    for i in 0..jn {
+        trace_sym += sym.get(i, i).unwrap();
+    }
+    let trace_eig: f64 = eig.eigenvalues.iter().sum();
+    assert_close(trace_eig, trace_sym, 1e-10, "jacobi_70_trace");
+    let av = sym.matmul(&eig.eigenvectors).unwrap();
+    for k in 0..jn {
+        let lam = eig.eigenvalues[k];
+        for i in 0..jn {
+            let lv = lam * eig.eigenvectors.get(i, k).unwrap();
+            assert_close(av.get(i, k).unwrap(), lv, 1e-10, "jacobi_70_av_lv");
+        }
+    }
+}

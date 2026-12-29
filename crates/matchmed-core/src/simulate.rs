@@ -12,9 +12,9 @@ use crate::da::{dpda_flat_into, hpda_flat_into, DaWorkspace};
 use crate::error::{MatchmedError, Result};
 use crate::io::format_f64_json;
 use crate::linalg::{
-    hamilton_apportion, ols_fit, ols_fit_clustered, quantile_type7, student_t_two_sided_pvalue,
-    sum_unrolled4, wilson_score_ci, ClusterOlsResult, DenseMatrix, KahanAccumulator, OlsResult,
-    WelfordStats, Z_975,
+    hamilton_apportion, ols_fit, ols_fit_clustered, quantile_type7_pair_unsorted,
+    student_t_two_sided_pvalue, sum_unrolled4, wilson_score_ci, ClusterOlsResult, DenseMatrix,
+    KahanAccumulator, OlsResult, WelfordStats, Z_975,
 };
 use crate::market::{
     CouplePrefPair, CoupleSpec, CouplesMarket, DoctorId, FlatMarketView, FlatRankRef, HospitalId,
@@ -269,7 +269,7 @@ impl MetricEstimate {
         for &v in &finite {
             stats.push(v)?;
         }
-        finite.sort_by(f64::total_cmp);
+        let (p50, p95) = quantile_type7_pair_unsorted(&mut finite, 0.50, 0.95)?;
         let mean = stats.mean().unwrap_or(f64::NAN);
         let std_dev = stats.sample_std().unwrap_or(0.0);
         let std_error = stats.std_error().unwrap_or(0.0);
@@ -281,8 +281,8 @@ impl MetricEstimate {
             ci95_low,
             ci95_high,
             min: stats.min().unwrap_or(f64::NAN),
-            p50: quantile_type7(&finite, 0.50)?,
-            p95: quantile_type7(&finite, 0.95)?,
+            p50,
+            p95,
             max: stats.max().unwrap_or(f64::NAN),
             n,
         })
@@ -529,7 +529,8 @@ fn sample_ranked_into(
         scored_buf.select_nth_unstable_by(take_k - 1, cmp_desc);
         scored_buf.truncate(take_k);
     }
-    scored_buf.sort_by(cmp_desc);
+    // `cmp_desc` breaks ties strictly by unique ID, so unstable sort is bit-identical and zero-alloc.
+    scored_buf.sort_unstable_by(cmp_desc);
     for &(_, id) in scored_buf.iter() {
         out.push(id);
     }
@@ -710,6 +711,9 @@ pub fn generate_random_couples_market(
 
     let mut couples: Vec<CoupleSpec> = Vec::with_capacity(k_couples);
     let mut pair_scores: Vec<(f64, CouplePrefPair)> = Vec::with_capacity(m_c * m_c + 2 * m_c);
+    let mut top1_buf: Vec<(f64, usize)> = Vec::with_capacity(m);
+    let mut top2_buf: Vec<(f64, usize)> = Vec::with_capacity(m);
+    let mut seen_pairs: HashSet<CouplePrefPair> = HashSet::with_capacity(couple_list_len);
     let mut d1_stamp = vec![0u32; m];
     let mut d2_stamp = vec![0u32; m];
     let mut stamp_epoch: u32 = 0;
@@ -718,12 +722,12 @@ pub fn generate_random_couples_market(
         let d1 = num_singles + 2 * c_id;
         let d2 = d1 + 1;
 
-        let top1 = sample_top_with_scores(&all_hospitals, m_c, &theta, a_d, b_d, rng);
-        let top2 = sample_top_with_scores(&all_hospitals, m_c, &theta, a_d, b_d, rng);
+        sample_top_with_scores_into(&all_hospitals, m_c, &theta, a_d, b_d, rng, &mut top1_buf);
+        sample_top_with_scores_into(&all_hospitals, m_c, &theta, a_d, b_d, rng, &mut top2_buf);
 
         pair_scores.clear();
-        for &(u1, h1) in &top1 {
-            for &(u2, h2) in &top2 {
+        for &(u1, h1) in &top1_buf {
+            for &(u2, h2) in &top2_buf {
                 if h1 == h2 && quotas[h1] < 2 {
                     continue;
                 }
@@ -741,7 +745,7 @@ pub fn generate_random_couples_market(
                 ));
             }
         }
-        for &(u1, h1) in top1.iter().take(3) {
+        for &(u1, h1) in top1_buf.iter().take(3) {
             pair_scores.push((
                 u1 - 3.0,
                 CouplePrefPair {
@@ -750,7 +754,7 @@ pub fn generate_random_couples_market(
                 },
             ));
         }
-        for &(u2, h2) in top2.iter().take(3) {
+        for &(u2, h2) in top2_buf.iter().take(3) {
             pair_scores.push((
                 u2 - 3.0,
                 CouplePrefPair {
@@ -760,7 +764,7 @@ pub fn generate_random_couples_market(
             ));
         }
 
-        pair_scores.sort_by(|a, b| {
+        pair_scores.sort_unstable_by(|a, b| {
             b.0.total_cmp(&a.0)
                 .then_with(|| a.1.first.cmp(&b.1.first))
                 .then_with(|| a.1.second.cmp(&b.1.second))
@@ -774,7 +778,7 @@ pub fn generate_random_couples_market(
         }
 
         let mut prefs: Vec<CouplePrefPair> = Vec::with_capacity(couple_list_len);
-        let mut seen_pairs: HashSet<CouplePrefPair> = HashSet::with_capacity(couple_list_len);
+        seen_pairs.clear();
 
         for &(_, pair) in &pair_scores {
             if prefs.len() >= couple_list_len {
@@ -836,27 +840,30 @@ pub fn generate_random_couples_market(
     CouplesMarket::new(n, quotas, singles, single_prefs, couples, hospital_prefs)
 }
 
-fn sample_top_with_scores(
+fn sample_top_with_scores_into(
     candidates: &[usize],
     k: usize,
     common: &[f64],
     alpha: f64,
     beta: f64,
     rng: &mut Xoshiro256PlusPlus,
-) -> Vec<(f64, usize)> {
+    scored: &mut Vec<(f64, usize)>,
+) {
     let take_k = k.min(candidates.len());
-    let mut scored: Vec<(f64, usize)> = candidates
-        .iter()
-        .map(|&h| (alpha * common[h] + beta * rng.standard_normal(), h))
-        .collect();
+    scored.clear();
+    if scored.capacity() < candidates.len() {
+        scored.reserve(candidates.len() - scored.capacity());
+    }
+    for &h in candidates {
+        scored.push((alpha * common[h] + beta * rng.standard_normal(), h));
+    }
     let cmp_desc =
         |x: &(f64, usize), y: &(f64, usize)| y.0.total_cmp(&x.0).then_with(|| x.1.cmp(&y.1));
     if take_k > 0 && take_k < scored.len() {
         scored.select_nth_unstable_by(take_k - 1, cmp_desc);
         scored.truncate(take_k);
     }
-    scored.sort_by(cmp_desc);
-    scored
+    scored.sort_unstable_by(cmp_desc);
 }
 
 /// Per-thread flat contiguous workspace reused across all Monte Carlo replications on that thread.
@@ -1731,7 +1738,8 @@ pub fn bootstrap_mean_ci(
             }
         }
     } else {
-        type BootShard = Result<Vec<(usize, Vec<f64>)>>;
+        // Single flat Vec<f64> per worker thread (zero per-block heap allocations).
+        type BootShard = Result<(usize, Vec<f64>)>;
         let finite_ref: &[f64] = &finite;
         let blocks_per_thread = num_blocks.div_ceil(threads);
         let shard_res: Vec<BootShard> = std::thread::scope(|scope| {
@@ -1742,13 +1750,14 @@ pub fn bootstrap_mean_ci(
                 if b_lo >= b_hi {
                     continue;
                 }
-                handles.push(scope.spawn(move || -> Result<Vec<(usize, Vec<f64>)>> {
-                    let mut out = Vec::with_capacity(b_hi - b_lo);
+                let start_idx = b_lo * PAR_BLOCK;
+                let end_idx = (b_hi * PAR_BLOCK).min(num_resamples);
+                handles.push(scope.spawn(move || -> Result<(usize, Vec<f64>)> {
+                    let mut local = Vec::with_capacity(end_idx - start_idx);
                     for blk in b_lo..b_hi {
                         let start = blk * PAR_BLOCK;
                         let count = (num_resamples - start).min(PAR_BLOCK);
                         let mut rng = Xoshiro256StarStar::from_replication(seed, blk as u64);
-                        let mut local = Vec::with_capacity(count);
                         for _ in 0..count {
                             let mut a0 = 0.0_f64;
                             let mut a1 = 0.0_f64;
@@ -1769,9 +1778,8 @@ pub fn bootstrap_mean_ci(
                             }
                             local.push((((a0 + a1) + (a2 + a3)) + tail) * inv_n);
                         }
-                        out.push((blk, local));
                     }
-                    Ok(out)
+                    Ok((b_lo, local))
                 }));
             }
             let mut collected = Vec::with_capacity(handles.len());
@@ -1786,12 +1794,12 @@ pub fn bootstrap_mean_ci(
             collected
         });
 
-        let mut ordered_blocks: Vec<(usize, Vec<f64>)> = Vec::with_capacity(num_blocks);
+        let mut ordered_shards: Vec<(usize, Vec<f64>)> = Vec::with_capacity(threads);
         for shard in shard_res {
-            ordered_blocks.extend(shard?);
+            ordered_shards.push(shard?);
         }
-        ordered_blocks.sort_unstable_by_key(|&(blk, _)| blk);
-        for (_, vals) in ordered_blocks {
+        ordered_shards.sort_unstable_by_key(|&(b_lo, _)| b_lo);
+        for (_, vals) in ordered_shards {
             for bm in vals {
                 boot_stats.push(bm)?;
                 boot_means.push(bm);
@@ -1799,12 +1807,12 @@ pub fn bootstrap_mean_ci(
         }
     }
 
-    boot_means.sort_by(f64::total_cmp);
+    let (ci95_low, ci95_high) = quantile_type7_pair_unsorted(&mut boot_means, 0.025, 0.975)?;
     Ok(BootstrapEstimate {
         point_estimate,
         bootstrap_se: boot_stats.sample_std().unwrap_or(0.0),
-        ci95_low: quantile_type7(&boot_means, 0.025)?,
-        ci95_high: quantile_type7(&boot_means, 0.975)?,
+        ci95_low,
+        ci95_high,
         num_resamples,
     })
 }
